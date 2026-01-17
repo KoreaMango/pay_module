@@ -11,6 +11,7 @@ class InAppPurchaseAdapter implements PaymentAdapter {
   final InAppPurchase _iap;
   final StreamController<PaymentResult> _controller = StreamController.broadcast();
   StreamSubscription<List<PurchaseDetails>>? _subscription;
+  final Map<String, PaymentPurchase> _ownedPurchases = <String, PaymentPurchase>{};
   bool _initialized = false;
 
   @override
@@ -68,6 +69,19 @@ class InAppPurchaseAdapter implements PaymentAdapter {
   Future<void> purchase(PaymentProduct product, {Map<String, Object?>? payload}) async {
     _checkInitialized();
 
+    if (!product.consumable) {
+      final existingPurchase = _ownedPurchases[product.id];
+      if (existingPurchase != null) {
+        _controller.add(
+          PaymentResult(
+            status: PaymentStatus.restored,
+            purchase: existingPurchase,
+          ),
+        );
+        return;
+      }
+    }
+
     final detailsResponse = await _iap.queryProductDetails({product.id});
     if (detailsResponse.productDetails.isEmpty) {
       throw StateError('Product ${product.id} not found');
@@ -105,17 +119,11 @@ class InAppPurchaseAdapter implements PaymentAdapter {
           _controller.add(PaymentResult(status: PaymentStatus.canceled));
           break;
         case PurchaseStatus.purchased:
+          final paymentPurchase = _cacheOwnedPurchase(purchase);
           _controller.add(
             PaymentResult(
               status: PaymentStatus.success,
-              purchase: PaymentPurchase(
-                productId: purchase.productID,
-                transactionId: purchase.purchaseID ?? '',
-                payload: <String, Object?>{
-                  'verificationData': purchase.verificationData.serverVerificationData,
-                  'localVerificationData': purchase.verificationData.localVerificationData,
-                },
-              ),
+              purchase: paymentPurchase,
             ),
           );
           _completeIfNeeded(purchase);
@@ -129,17 +137,11 @@ class InAppPurchaseAdapter implements PaymentAdapter {
           );
           break;
         case PurchaseStatus.restored:
+          final paymentPurchase = _cacheOwnedPurchase(purchase);
           _controller.add(
             PaymentResult(
               status: PaymentStatus.restored,
-              purchase: PaymentPurchase(
-                productId: purchase.productID,
-                transactionId: purchase.purchaseID ?? '',
-                payload: <String, Object?>{
-                  'verificationData': purchase.verificationData.serverVerificationData,
-                  'localVerificationData': purchase.verificationData.localVerificationData,
-                },
-              ),
+              purchase: paymentPurchase,
             ),
           );
           _completeIfNeeded(purchase);
@@ -152,6 +154,19 @@ class InAppPurchaseAdapter implements PaymentAdapter {
     if (purchase.pendingCompletePurchase) {
       _iap.completePurchase(purchase);
     }
+  }
+
+  PaymentPurchase _cacheOwnedPurchase(PurchaseDetails purchase) {
+    final paymentPurchase = PaymentPurchase(
+      productId: purchase.productID,
+      transactionId: purchase.purchaseID ?? '',
+      payload: <String, Object?>{
+        'verificationData': purchase.verificationData.serverVerificationData,
+        'localVerificationData': purchase.verificationData.localVerificationData,
+      },
+    );
+    _ownedPurchases[purchase.productID] = paymentPurchase;
+    return paymentPurchase;
   }
 
   void _checkInitialized() {
